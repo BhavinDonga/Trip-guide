@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trip Guide</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#eef3f1;--card:#fff;--ink:#17252a;--muted:#5d6f73;--accent:#17745a}
+[data-mode=dark]{--bg:#101a1d;--card:#1b292d;--ink:#e8f1ef;--muted:#9db0b3}
+[data-accent=blue]{--accent:#2362c4}[data-accent=orange]{--accent:#b85410}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px}
+h1{margin:8px 0 16px;font-size:28px}
+label{display:block;margin-top:10px;color:var(--muted)}
+input,select,button{font:inherit;width:100%;padding:12px;border-radius:10px;border:1px solid #8a9a9d66;background:var(--card);color:var(--ink)}
+button{background:var(--accent);color:#fff;border:0;margin-top:12px;font-weight:600;box-shadow:0 3px 8px #0002}
+.row{display:flex;gap:8px;align-items:center}
+.card{background:var(--card);border-radius:14px;padding:12px;margin-top:10px;box-shadow:0 2px 8px #0001}
+.card a{color:var(--accent);font-weight:600;font-size:18px}
+.small{width:auto;padding:6px 12px;margin:0}
+.grow{flex:1;min-width:0}
+.muted{color:var(--muted)}
+[hidden]{display:none!important}
+#trip{height:100vh;height:100dvh;display:flex;flex-direction:column}
+#map{flex:1}
+.bar{padding:8px;display:flex;gap:8px}.bar>*{margin:0}
+#sheet{position:fixed;inset:20% 0 0;background:var(--bg);overflow:auto;padding:16px;z-index:2000;border-radius:18px 18px 0 0;box-shadow:0 -4px 20px #0005}
+input[type=checkbox]{width:24px;height:24px}
+</style>
+</head>
+<body>
+<main id="home">
+  <h1>Trip Guide</h1>
+  <div class="row"><select id="mode" aria-label="Theme"><option value="system">System theme</option><option value="light">Light</option><option value="dark">Dark</option></select>
+  <select id="accent" aria-label="Colour"><option value="green">Green</option><option value="blue">Blue</option><option value="orange">Orange</option></select></div>
+  <label>Trip name <input id="tname"></label>
+  <label>Start date <input id="date" type="date"></label>
+  <label>Total days <input id="days" type="number" min="1" max="30"></label>
+
+  <div class="card">
+    <label>Plus Code <input id="code" placeholder="Paste from Google Maps"></label>
+    <label>Place name <input id="pname" placeholder="Optional"></label>
+    <label>Day <select id="day"></select></label>
+    <button id="add">Add place</button>
+    <div id="msg" role="status" class="muted"></div>
+  </div>
+  <div id="places"></div>
+  <button id="start">Start trip</button>
+</main>
+
+<section id="trip" hidden>
+  <div class="bar"><button class="small" id="back">Back</button><select id="filter" aria-label="Day"></select><button class="small" id="center">My location</button></div>
+  <div class="bar muted" id="status"></div>
+  <div id="map"></div>
+  <div class="bar"><button id="open">Places</button></div>
+  <div id="sheet" hidden><button id="close">Close list</button><div id="list"></div></div>
+</section>
+
+<script>
+const $=id=>document.getElementById(id);
+let s={name:'Mahabaleshwar trip',date:'',days:2,mode:'system',accent:'green',places:[]};
+try{s={...s,...JSON.parse(localStorage.getItem('tripGuide'))}}catch(e){}
+const save=()=>{try{localStorage.setItem('tripGuide',JSON.stringify(s))}catch(e){$('msg').textContent='This browser could not save your trip.'}};
+
+/* Plus Code decoding. Short codes are read as near Mahabaleshwar. */
+const A='23456789CFGHJMPQRVWX',REF=[17.924,73.658];
+function decode(text){
+  const m=text.toUpperCase().match(/(?:^|\s)([2-9CFGHJMPQRVWX]{4,8}\+[2-9CFGHJMPQRVWX]{2,5})(?=$|[\s,])/);
+  if(!m)return null;
+  let code=m[1];const plus=code.indexOf('+'),pad=8-plus;
+  if(plus%2)return null;
+  if(pad){
+    let la=REF[0]+90,ln=REF[1]+180,r=20,p='';
+    for(let i=0;i<pad;i+=2){const a=Math.floor(la/r),b=Math.floor(ln/r);p+=A[a]+A[b];la-=a*r;ln-=b*r;r/=20}
+    code=p+code;
+  }
+  const c=code.replace('+','');
+  let lat=-90,lng=-180,r=20,h,w;
+  for(let i=0;i<10;i+=2){lat+=A.indexOf(c[i])*r;lng+=A.indexOf(c[i+1])*r;h=w=r;r/=20}
+  for(const ch of c.slice(10)){h/=5;w/=4;const v=A.indexOf(ch);lat+=Math.floor(v/4)*h;lng+=(v%4)*w}
+  lat+=h/2;lng+=w/2;
+  if(pad){
+    const res=20**(2-pad/2);
+    const fix=(v,ref)=>v-ref>res/2?v-res:ref-v>res/2?v+res:v;
+    lat=fix(lat,REF[0]);lng=fix(lng,REF[1]);
+  }
+  return [lat,lng];
+}
+
+const esc=t=>t.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const nav=p=>`https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}`;
+function theme(){
+  const dark=s.mode=='dark'||(s.mode=='system'&&matchMedia('(prefers-color-scheme: dark)').matches);
+  Object.assign(document.documentElement.dataset,{mode:dark?'dark':'light',accent:s.accent});
+}
+function render(){
+  const opts=Array.from({length:s.days},(_,i)=>`<option value="${i+1}">Day ${i+1}</option>`).join('');
+  $('day').innerHTML=opts;$('filter').innerHTML='<option value="0">All days</option>'+opts;
+  $('places').innerHTML=s.places.map((p,i)=>`<div class="card row"><div class="grow"><a href="${nav(p)}" target="_blank">${esc(p.name)}</a><div class="muted">Day ${p.day}</div></div><button class="small" data-edit="${i}">Rename</button><button class="small" data-del="${i}">Delete</button></div>`).join('');
+  $('start').hidden=!s.places.length;
+}
+for(const [id,key] of [['tname','name'],['date','date'],['days','days'],['mode','mode'],['accent','accent']]){
+  $(id).value=s[key];
+  $(id).onchange=e=>{s[key]=key=='days'?Math.min(30,Math.max(1,parseInt(e.target.value)||1)):e.target.value;e.target.value=s[key];save();theme();render()};
+}
+$('add').onclick=()=>{
+  const pos=decode($('code').value);
+  if(!pos){$('msg').textContent='Check the Plus Code. It looks like XXXX+XX.';return}
+  s.places.push({name:$('pname').value.trim()||'Place '+(s.places.length+1),day:+$('day').value,lat:+pos[0].toFixed(6),lng:+pos[1].toFixed(6),done:false});
+  const d=$('day').value;
+  $('code').value=$('pname').value='';$('msg').textContent='Place added. Tap its name to check the location.';
+  save();render();$('day').value=d;
+};
+$('places').onclick=e=>{
+  const {edit,del}=e.target.dataset;
+  if(edit){const n=prompt('New name',s.places[edit].name);if(n&&n.trim())s.places[edit].name=n.trim()}
+  else if(del){if(!confirm('Delete this place?'))return;s.places.splice(del,1)}
+  else return;
+  save();render();
+};
+
+let map,pins,me,here,watch;
+const shown=()=>s.places.filter(p=>!+$('filter').value||p.day==$('filter').value);
+function km(p){
+  const r=Math.PI/180,a=Math.sin((p.lat-here[0])*r/2)**2+Math.cos(here[0]*r)*Math.cos(p.lat*r)*Math.sin((p.lng-here[1])*r/2)**2;
+  return 12742*Math.asin(Math.sqrt(a));
+}
+function list(){
+  const l=shown().sort((a,b)=>a.done-b.done||(here?km(a)-km(b):0));
+  $('list').innerHTML=l.map(p=>`<div class="card row"><div class="grow"><a href="${nav(p)}" target="_blank">${esc(p.name)}</a><div class="muted">Day ${p.day}${here?', '+km(p).toFixed(1)+' km straight line':''}</div></div><input type="checkbox" aria-label="Visited" data-i="${s.places.indexOf(p)}" ${p.done?'checked':''}></div>`).join('')||'<p>No places for this day.</p>';
+}
+function draw(){
+  pins.clearLayers();
+  shown().forEach(p=>L.circleMarker([p.lat,p.lng],{radius:9,color:'#c0392b',fillOpacity:.8}).bindPopup(`<a href="${nav(p)}" target="_blank">${esc(p.name)}</a>`).addTo(pins));
+  const pts=shown().map(p=>[p.lat,p.lng]);
+  if(pts.length)map.fitBounds(pts,{padding:[40,40],maxZoom:15});
+  list();
+}
+$('start').onclick=()=>{
+  if(!window.L){$('msg').textContent='The map did not load. Check your internet and reload.';return}
+  $('home').hidden=true;$('trip').hidden=false;
+  if(!map){
+    map=L.map('map').setView(REF,13);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap contributors'}).addTo(map);
+    pins=L.layerGroup().addTo(map);
+  }
+  map.invalidateSize();draw();
+  if(!navigator.geolocation){$('status').textContent='This browser has no GPS support.';return}
+  $('status').textContent='Finding your location…';
+  watch=navigator.geolocation.watchPosition(g=>{
+    here=[g.coords.latitude,g.coords.longitude];
+    me=me?me.setLatLng(here):L.circleMarker(here,{radius:8,color:'#fff',fillColor:'#1a73e8',fillOpacity:1}).addTo(map);
+    $('status').textContent=s.name;list();
+  },()=>{$('status').textContent='Location unavailable. Allow location access and turn on GPS.'},{enableHighAccuracy:true});
+};
+$('back').onclick=()=>{navigator.geolocation?.clearWatch(watch);$('trip').hidden=true;$('sheet').hidden=true;$('home').hidden=false;render()};
+$('filter').onchange=draw;
+$('center').onclick=()=>here&&map.setView(here,16);
+$('open').onclick=()=>{list();$('sheet').hidden=false};
+$('close').onclick=()=>$('sheet').hidden=true;
+$('list').onchange=e=>{s.places[e.target.dataset.i].done=e.target.checked;save();list()};
+theme();render();
+</script>
+</body>
+</html>
